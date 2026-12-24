@@ -12,7 +12,7 @@ jobs:
       - name: 1. Ambil fail repo
         uses: actions/checkout@v4
 
-      - name: 2. Semak fail HTML
+      - name: 2. Semak fail HTML & logo.png
         run: |
           echo "=== Senarai fail dalam repo ==="
           ls -la
@@ -22,7 +22,12 @@ jobs:
           fi
           mkdir -p www
           cp index.html www/index.html
-          echo "OK: index.html disalin ke www/index.html"
+          if [ -f "logo.png" ]; then
+            cp logo.png www/logo.png
+            echo "OK: index.html dan logo.png disalin ke www/"
+          else
+            echo "::warning::Fail logo.png tidak ditemui di muka depan repo (pastikan huruf kecil logo.png)."
+          fi
 
       - name: 3. Setup Node.js 20
         uses: actions/setup-node@v4
@@ -65,7 +70,7 @@ jobs:
             "https://maven-central-asia.storage-download.googleapis.com/maven2/" \
             "https://repo.maven.apache.org/maven2/"; do
             CODE=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 10 "${M}${TEST_POM}" || echo "000")
-            echo "Uji mirror ${M} -> HTTP ${CODE}"
+            echo "Uji mirror ${M} -> HTTP${CODE}"
             if [ "$CODE" = "200" ]; then
               MIRROR_URL="$M"
               break
@@ -123,49 +128,45 @@ jobs:
           npx cap sync android
           cat android/app/src/main/res/values/strings.xml || true
 
-      - name: 8. Kemas Kini Ikon & Versi
+      - name: 8. Kemas Kini Ikon APK (logo.png) & Versi
         continue-on-error: true
         run: |
-          python3 - <<'PY'
-          import re, base64, os, glob, io
-          html = open("index.html", encoding="utf-8").read()
-          m = re.search(r'href="data:image/png;base64,([A-Za-z0-9+/=]+)"', html)
-          if m:
-              raw = base64.b64decode(m.group(1))
-              is_palette = (len(raw) > 25 and raw[25] == 3)
-              converted = False
-              if is_palette:
-                  try:
-                      from PIL import Image
-                      im = Image.open(io.BytesIO(raw)).convert("RGBA")
-                      buf = io.BytesIO()
-                      im.save(buf, "PNG")
-                      raw = buf.getvalue()
-                      converted = True
-                  except Exception:
-                      print("Ikon jenis palette & Pillow tiada — guna ikon lalai Capacitor.")
-              if (not is_palette) or converted:
-                  for p in glob.glob("android/app/src/main/res/mipmap-*/ic_launcher*"):
-                      if os.path.isfile(p):
-                          os.remove(p)
-                  for d in ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"]:
-                      folder = f"android/app/src/main/res/{d}"
-                      os.makedirs(folder, exist_ok=True)
-                      open(f"{folder}/ic_launcher.png", "wb").write(raw)
-                      open(f"{folder}/ic_launcher_round.png", "wb").write(raw)
-                  print("OK: Ikon PNG dikemas kini.")
-          PY
-          sed -i 's/versionName "1.0"/versionName "4.0.0"/' android/app/build.gradle
-          sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER:-1}/" android/app/build.gradle
+          if [ -f "logo.png" ]; then
+            python3 - <<'PY'
+          import os, glob
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          def clear_old():
+              for p in glob.glob("android/app/src/main/res/mipmap-*/ic_launcher*"):
+                  if os.path.isfile(p):
+                      os.remove(p)
 
-      - name: 9. Build Debug APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --max-workers=2 --stacktrace
-
-      - name: 10. Muat naik APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: GPSKAZ-V4-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          try:
+              from PIL import Image, ImageDraw
+              src = Image.open("logo.png").convert("RGBA")
+              w, h = src.size
+              side = max(w, h)
+              sq = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+              sq.paste(src, ((side - w) // 2, (side - h) // 2), src)
+              clear_old()
+              for folder_name, sz in sizes.items():
+                  folder = f"android/app/src/main/res/{folder_name}"
+                  os.makedirs(folder, exist_ok=True)
+                  ic = sq.resize((sz, sz), Image.LANCZOS)
+                  ic.save(f"{folder}/ic_launcher.png", "PNG")
+                  mask = Image.new("L", (sz, sz), 0)
+                  ImageDraw.Draw(mask).ellipse([0, 0, sz - 1, sz - 1], fill=255)
+                  rnd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+                  rnd.paste(ic, (0, 0), mask)
+                  rnd.save(f"{folder}/ic_launcher_round.png", "PNG")
+              print(f"OK: logo.png ({w}x{h}) dijadikan ikon APK.")
+          except Exception as e:
+              print("Pillow tiada/ralat:", e)
+              raw = open("logo.png", "rb").read()
+              is_png = raw[:8] == b"\x89PNG\r\n\x1a\n"
+              color_type = raw[25] if len(raw
